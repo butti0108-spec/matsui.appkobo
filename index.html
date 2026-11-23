@@ -2272,8 +2272,13 @@ document.addEventListener("DOMContentLoaded", init);
      （本番接続時にコードを触らず差し替えるための受け口）。
    - 同期の単位はお客様1人分（基本情報＋履歴＋顔チャート）。
      保存（saveDB / faceSave）のたびに変更のあった人を送る。
-   - 顔写真（c.photo）は送らない。受け取ったデータにも写真は無いので、
-     取り込み時にこの端末の写真を顧客IDで引き継ぐ。
+   - 【写真連携テスト版】顔写真（c.photo）も同期対象にする。push では
+     本体とは別に photo（dataURL＝保存／空文字＝削除）を毎回送り、
+     pull では応答の photos（顧客ID→dataURL）を反映する。サーバーに
+     写真があるお客様はサーバーの写真を使い、無いお客様は端末の写真を
+     維持する。写真は競合判定のハッシュには含めない（実験側の仕様）。
+     サーバーと一致した写真は LINK.photoSent に記録し、写真だけの
+     変更でも送信対象として拾う。
    - 同時編集：サーバーから返る内容ハッシュを baseHash として送り、
      合わなければ競合として差し戻される。競合時はバナーで知らせて
      最新を読み直す（黙って上書きしない）。
@@ -2315,6 +2320,7 @@ var LINK_CONFIG = { endpoint: "https://script.google.com/macros/s/AKfycbzFDIHnc7
 var LINK = {
   hashes: {},   /* 顧客ID → サーバー側の内容ハッシュ（最後に一致した時点） */
   sent: {},     /* 顧客ID → 最後にサーバーと一致した送信内容（JSON文字列） */
+  photoSent: {}, /* 顧客ID → 最後にサーバーと一致した写真（dataURL。無しは ""） */
   dirty: {},    /* 顧客ID → true（保存が起きた印。実差分は sent と比べて判定） */
   hold: {},     /* 顧客ID → 競合を検知した時点のサーバー側ハッシュ。保留中は自動再送しない（変更は端末に保持） */
   suspect: {},  /* 顧客ID → true（pull で縮小・消失を1回見た印。次の pull でも同じなら本物として適用） */
@@ -2330,10 +2336,10 @@ var LINK = {
 var LINK_STATE_KEY = LS_KEY + ".linkstate";
 try {
   var savedLink = JSON.parse(localStorage.getItem(LINK_STATE_KEY) || "null");
-  if (savedLink){ LINK.hashes = savedLink.hashes || {}; LINK.sent = savedLink.sent || {}; }
+  if (savedLink){ LINK.hashes = savedLink.hashes || {}; LINK.sent = savedLink.sent || {}; LINK.photoSent = savedLink.photoSent || {}; }
 } catch(e){}
 function linkPersist(){
-  try { localStorage.setItem(LINK_STATE_KEY, JSON.stringify({ hashes: LINK.hashes, sent: LINK.sent })); } catch(e){}
+  try { localStorage.setItem(LINK_STATE_KEY, JSON.stringify({ hashes: LINK.hashes, sent: LINK.sent, photoSent: LINK.photoSent })); } catch(e){}
 }
 function linkEnabled(){ return !!(LINK_CONFIG.endpoint && LINK_CONFIG.token); }
 
@@ -2433,11 +2439,19 @@ function linkZipRegDate(c, serverHist){
   });
 }
 
+/* 写真がサーバーと一致した状態（LINK.photoSent）から変わっているか */
+function linkPhotoUnsent(c){
+  if (!c) return false;
+  if (!(c.id in LINK.photoSent)) return !!c.photo; /* 記録が無ければ写真がある時点で未送信 */
+  return (c.photo || "") !== LINK.photoSent[c.id];
+}
+
 /* 未送信のローカル変更があるか。サーバーと最後に一致した内容（LINK.sent）
-   との差分で判定する。写真は送信対象外なので差分には含まれない。 */
+   との差分で判定する。写真連携版では写真の差分も未送信として扱う。 */
 function linkHasUnsent(c){
   if (!c) return false;
   if (!(c.id in LINK.sent)) return true; /* 一致した記録がない＝未送信 */
+  if (linkPhotoUnsent(c)) return true;
   return JSON.stringify(linkBundleFor(c)) !== LINK.sent[c.id];
 }
 
@@ -2465,8 +2479,9 @@ function linkIsShrink(id, sc){
    未送信のローカル変更があるお客様はサーバー状態で上書きしない
    （ローカル・送信待ち・ハッシュを保持）。サーバー側も前回一致時点
    から動いている場合は競合として扱い、保留印を付けてバナーで知らせる。 */
-function linkApplyPull(data, hashes, staleInfo){
+function linkApplyPull(data, hashes, staleInfo, serverPhotos){
   hashes = hashes || {};
+  serverPhotos = serverPhotos || {};
   var photos = {};
   customers.forEach(function(c){ if (c.photo) photos[c.id] = c.photo; });
   var parsed = [];
@@ -2495,9 +2510,15 @@ function linkApplyPull(data, hashes, staleInfo){
     serverCustomers.forEach(function(c){ serverById[c.id] = c; });
 
     var merged = [], mergedIds = {};
-    var newHashes = {}, newSent = {}, newDirty = {};
+    var newHashes = {}, newSent = {}, newDirty = {}, newPhotoSent = {};
     function takeServer(sc){
-      if (photos[sc.id]) sc.photo = photos[sc.id];
+      /* 写真：サーバーの写真があればそれを使う。無ければ端末の写真を
+         維持し、サーバーへ送る対象として送信待ちに残す */
+      var sp = serverPhotos[sc.id] || "";
+      if (sp) sc.photo = sp;
+      else if (photos[sc.id]) sc.photo = photos[sc.id];
+      newPhotoSent[sc.id] = sp;
+      if ((sc.photo || "") !== sp){ newDirty[sc.id] = true; pendingLeft = true; }
       linkZipRegDate(sc, histByCust[sc.id]);
       merged.push(sc); mergedIds[sc.id] = true;
       if (sc.id in hashes) newHashes[sc.id] = hashes[sc.id];
@@ -2510,17 +2531,19 @@ function linkApplyPull(data, hashes, staleInfo){
       merged.push(c); mergedIds[c.id] = true;
       if (c.id in LINK.hashes) newHashes[c.id] = LINK.hashes[c.id];
       if (c.id in LINK.sent) newSent[c.id] = LINK.sent[c.id];
+      if (c.id in LINK.photoSent) newPhotoSent[c.id] = LINK.photoSent[c.id];
     }
     localCustomers.forEach(function(c){
       var sc = serverById[c.id];
       if (linkHasUnsent(c)){
-        if (sc && JSON.stringify(linkBundleFor(sc)) === JSON.stringify(linkBundleFor(c))){
+        if (sc && !linkPhotoUnsent(c) && JSON.stringify(linkBundleFor(sc)) === JSON.stringify(linkBundleFor(c))){
           takeServer(sc); /* 両側が同じ内容に行き着いていた（一致として取り込む） */
           return;
         }
         /* 未送信のローカル変更はサーバー状態で上書きしない */
         merged.push(c); mergedIds[c.id] = true;
         if (c.id in LINK.sent) newSent[c.id] = LINK.sent[c.id];
+        if (c.id in LINK.photoSent) newPhotoSent[c.id] = LINK.photoSent[c.id];
         newDirty[c.id] = true;
         if (!(c.id in LINK.hashes)){
           /* この端末でまだ一致したことのないお客様（初回投入・取り込み
@@ -2579,6 +2602,7 @@ function linkApplyPull(data, hashes, staleInfo){
     LINK.hashes = newHashes;
     LINK.sent = newSent;
     LINK.dirty = newDirty;
+    LINK.photoSent = newPhotoSent;
     linkPersist();
     saveDB();
   } finally {
@@ -2623,7 +2647,7 @@ function linkPull(){
       LINK.pullDeferred = true;
       return true;
     }
-    linkApplyPull(res.data, res.hashes, { hashesAtStart: hashesAtStart });
+    linkApplyPull(res.data, res.hashes, { hashesAtStart: hashesAtStart }, res.photos || {});
     LINK.failed = false;
     linkStatus();
     return true;
@@ -2657,7 +2681,7 @@ function linkPushDirty(){
   var ids = Object.keys(LINK.dirty).filter(function(id){
     var c = findCust(id);
     if (!c) return false;
-    if (JSON.stringify(linkBundleFor(c)) === LINK.sent[id]){ delete LINK.dirty[id]; delete LINK.hold[id]; return false; }
+    if (JSON.stringify(linkBundleFor(c)) === LINK.sent[id] && !linkPhotoUnsent(c)){ delete LINK.dirty[id]; delete LINK.hold[id]; return false; }
     if (LINK.hold[id]) return false; /* 競合の保留中は自動で送り直さない（変更は端末に保持したまま） */
     return true;
   });
@@ -2688,9 +2712,10 @@ function linkPushOne(id){
   var bundle = linkBundleFor(c);
   var sentJson = JSON.stringify(bundle);
   var sentNoReg = linkNoRegJson(bundle);
+  var sentPhoto = c.photo || ""; /* 写真は本体とは別枠で毎回送る（dataURL＝保存／空文字＝削除） */
   var body = {
     token: LINK_CONFIG.token, action: "pushCustomer", custId: id,
-    baseHash: LINK.hashes[id] || "", data: bundle
+    baseHash: LINK.hashes[id] || "", data: bundle, photo: sentPhoto
   };
   return fetch(LINK_CONFIG.endpoint, {
     method: "POST",
@@ -2699,9 +2724,10 @@ function linkPushOne(id){
   }).then(function(r){ return r.json(); }).then(function(res){
     if (res && res.ok){
       LINK.hashes[id] = res.hash;
+      LINK.photoSent[id] = sentPhoto; /* 写真の同意点は「実際に送った写真」 */
       var cur = findCust(id) || c;
       if (res.data && res.data.history) linkZipRegDate(cur, res.data.history);
-      if (linkNoRegJson(linkBundleFor(cur)) === sentNoReg){
+      if (linkNoRegJson(linkBundleFor(cur)) === sentNoReg && (cur.photo || "") === sentPhoto){
         /* 飛行中にモデルは変わらなかった：同意点は今のモデル
            （サーバーの登録日を付け直した形）でよい */
         LINK.sent[id] = JSON.stringify(linkBundleFor(cur));

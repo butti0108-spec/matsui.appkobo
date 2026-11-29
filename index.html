@@ -210,6 +210,14 @@
   .notes-lines .nl{line-height:1.55;}
   .notes-lines .nlab{font-weight:700; color:var(--rose-deep);}
   .fhint{font-size:12.5px; color:var(--muted,#8a8296); margin-top:6px; line-height:1.5;}
+  /* 特記事項の選択式チップ（体質・普段メイクの悩み＝複数選択、肌の状態＝単一選択） */
+  .nclabel{font-size:13px; font-weight:700; color:var(--rose-deep); margin:8px 0 4px;}
+  .nchips{display:flex; flex-wrap:wrap; gap:6px; margin-bottom:6px;}
+  .nchip{border:1.5px solid var(--line); background:#fff; color:#5A4E63; border-radius:999px;
+    padding:5px 12px; font-size:13.5px; cursor:pointer; max-width:100%; word-break:break-all; text-align:left;}
+  .nchip.on{background:var(--rose); border-color:var(--rose); color:#fff; font-weight:700;}
+  .nsrow{display:flex; align-items:flex-start; gap:8px; margin-bottom:2px;}
+  .nslabel{flex:none; width:96px; font-size:13px; font-weight:700; color:var(--rose-deep); padding-top:6px;}
   /* stats */
   .bar-row{display:grid; grid-template-columns:minmax(110px,42%) 1fr 44px; gap:10px; align-items:center; margin:0 0 9px;}
   .bar-row .bn{font-size:14px; word-break:break-all; display:flex; align-items:center; gap:7px;}
@@ -428,9 +436,12 @@
       <input type="tel" id="regTel">
       <label class="fl" for="regMail">メールアドレス</label>
       <input type="email" id="regMail">
+      <label class="fl">肌の状態</label>
+      <div id="noteScales"></div>
       <label class="fl" for="regNotes">特記事項</label>
+      <div id="noteChips"></div>
       <textarea id="regNotes" placeholder="アレルギーなど"></textarea>
-      <div class="fhint">項目名：の後ろに書くと、カルテのように項目ごとに表示されます。不要な項目は、空のままで大丈夫です。</div>
+      <div class="fhint">体質と普段メイクの悩みは、上のボタンを押して選ぶこともできます。項目名：の後ろに書くと、カルテのように項目ごとに表示されます。不要な項目は、空のままで大丈夫です。</div>
     </div>
     <button type="button" class="btn small" id="btnRegSave">登録する</button>
   </section>
@@ -917,13 +928,134 @@ function splitNoteLine(line){
    項目名の後ろに書くだけでカルテ通りの表示になるようにする */
 var NOTE_TEMPLATE = ["職業：", "ご希望メニュー：", "仕上がり希望：", "体質：",
   "化粧品でかぶれた品目：", "普段メイクの悩み：", "パーソナルカラー診断：",
-  "当店を知った理由：", "肌について気になったこと："].join("\n");
+  "当店を知った理由：", "肌の血色：", "肌の透明感：", "日焼け度合い：", "肌質：",
+  "肌について気になったこと："].join("\n");
 /* 保存時：中身が空の項目行（「項目名：」だけの行）は落とす */
 function cleanNotes(text){
   return String(text || "").split(/\r?\n/).filter(function(line){
     var sp = splitNoteLine(line);
     return !(sp && !sp.body.trim());
   }).join("\n").trim();
+}
+/* ===== 特記事項の選択式入力 =====
+   紙カルテで○を付ける項目（体質・普段メイクの悩み）と、店舗記入用紙の肌の状態
+   （血色・透明感・日焼け度合い・肌質）を、押して選べる形にする。
+   チップは特記事項テキストの該当行を読み書きするだけで、保存形式は今まで通り。
+   選択肢に無い書き方の文（例「乾燥肌」）は、その行にそのまま残す。 */
+var NOTE_CHIP_GROUPS = [
+  { label: "体質", options: [
+    { t: "花粉症である", a: ["花粉症"] },
+    { t: "敏感肌である", a: ["敏感肌"] },
+    { t: "汗はよくかくほうだ", a: ["汗はよくかくほう", "汗をよくかく", "汗をよくかくほう"] },
+    { t: "汗はあまりかかない", a: [] },
+    { t: "これまで化粧品でかぶれたことがある", a: ["化粧品でかぶれたことがある"] }
+  ]},
+  { label: "普段メイクの悩み", options: [
+    { t: "ファンデーションの色選びが分からない", a: [] },
+    { t: "自分の肌色に合うファンデーションが欲しい", a: [] },
+    { t: "夕方になると肌がくすむ", a: [] },
+    { t: "メイクが崩れやすい", a: [] },
+    { t: "アイシャドウやチーク、リップなどは、何色を選んで良いのか分からない", a: [] },
+    { t: "眉毛の描き方", a: [] },
+    { t: "アイシャドウがムラになる", a: [] },
+    { t: "ラインが上手く引けない", a: [] },
+    { t: "メイクをしているのに「メイクをしていないの？」と言われる", a: [] },
+    { t: "ついついメイクが濃くなる", a: [] },
+    { t: "メイク時間を短縮したい", a: [] },
+    { t: "正しいメイクの手順が分からない", a: [] },
+    { t: "洋服との合わせ方", a: [] },
+    { t: "パーソナルカラーやベースカラー診断を受けたことがある", a: [] },
+    { t: "その他", a: [] }
+  ]}
+];
+var NOTE_SCALE_GROUPS = [
+  { label: "肌の血色", options: ["良い", "普通", "悪い"] },
+  { label: "肌の透明感", options: ["良い", "普通", "悪い"] },
+  { label: "日焼け度合い", options: ["色白", "普通", "色黒"] },
+  { label: "肌質", options: ["ドライ", "普通", "オイリー"] }
+];
+var NOTE_LABEL_ORDER = ["職業", "ご希望メニュー", "仕上がり希望", "体質",
+  "化粧品でかぶれた品目", "普段メイクの悩み", "パーソナルカラー診断",
+  "当店を知った理由", "肌の血色", "肌の透明感", "日焼け度合い", "肌質",
+  "肌について気になったこと"];
+function noteLineValue(text, label){
+  var lines = String(text || "").split(/\r?\n/);
+  for (var i = 0; i < lines.length; i++){
+    var sp = splitNoteLine(lines[i]);
+    if (sp && sp.label === label) return sp.body;
+  }
+  return null;
+}
+function setNoteLine(text, label, value){
+  var lines = String(text || "").split(/\r?\n/);
+  var i, sp;
+  for (i = 0; i < lines.length; i++){
+    sp = splitNoteLine(lines[i]);
+    if (sp && sp.label === label){ lines[i] = label + "：" + value; return lines.join("\n"); }
+  }
+  var myIdx = NOTE_LABEL_ORDER.indexOf(label), insertAt = lines.length;
+  for (i = 0; i < lines.length; i++){
+    sp = splitNoteLine(lines[i]);
+    if (sp && NOTE_LABEL_ORDER.indexOf(sp.label) > myIdx){ insertAt = i; break; }
+  }
+  lines.splice(insertAt, 0, label + "：" + value);
+  return lines.join("\n");
+}
+function noteTokens(value){
+  return String(value || "").split("、").map(function(s){ return s.trim(); }).filter(Boolean);
+}
+function chipMatches(opt, token){ return token === opt.t || (opt.a || []).indexOf(token) >= 0; }
+function renderNoteChips(){
+  var ta = $("regNotes"); if (!ta || !$("noteChips") || !$("noteScales")) return;
+  var text = ta.value, html = "", sh = "";
+  NOTE_CHIP_GROUPS.forEach(function(g, gi){
+    var toks = noteTokens(noteLineValue(text, g.label));
+    html += '<div class="nclabel">' + g.label + '</div><div class="nchips">';
+    g.options.forEach(function(o, oi){
+      var on = toks.some(function(tk){ return chipMatches(o, tk); });
+      html += '<button type="button" class="nchip' + (on ? " on" : "") + '" data-g="' + gi + '" data-o="' + oi + '">' + esc(o.t) + '</button>';
+    });
+    html += '</div>';
+  });
+  $("noteChips").innerHTML = html;
+  NOTE_SCALE_GROUPS.forEach(function(g, gi){
+    var v = (noteLineValue(text, g.label) || "").trim();
+    sh += '<div class="nsrow"><span class="nslabel">' + g.label + '</span><div class="nchips">';
+    g.options.forEach(function(o, oi){
+      sh += '<button type="button" class="nchip' + (v === o ? " on" : "") + '" data-s="' + gi + '" data-o="' + oi + '">' + esc(o) + '</button>';
+    });
+    if (v && g.options.indexOf(v) < 0)
+      sh += '<button type="button" class="nchip on" data-s="' + gi + '" data-o="-1">' + esc(v) + '</button>';
+    sh += '</div></div>';
+  });
+  $("noteScales").innerHTML = sh;
+  Array.prototype.forEach.call($("noteChips").querySelectorAll(".nchip"), function(b){
+    b.addEventListener("click", function(){
+      var g = NOTE_CHIP_GROUPS[+b.getAttribute("data-g")], o = g.options[+b.getAttribute("data-o")];
+      var toks = noteTokens(noteLineValue(ta.value, g.label));
+      var on = toks.some(function(tk){ return chipMatches(o, tk); });
+      var rest = toks.filter(function(tk){ return !chipMatches(o, tk); });
+      var sel = [];
+      g.options.forEach(function(oo){
+        if (oo === o){ if (!on) sel.push(oo.t); }
+        else if (rest.some(function(tk){ return chipMatches(oo, tk); })) sel.push(oo.t);
+      });
+      var leftovers = rest.filter(function(tk){
+        return !g.options.some(function(oo){ return chipMatches(oo, tk); });
+      });
+      ta.value = setNoteLine(ta.value, g.label, sel.concat(leftovers).join("、"));
+      renderNoteChips();
+    });
+  });
+  Array.prototype.forEach.call($("noteScales").querySelectorAll(".nchip"), function(b){
+    b.addEventListener("click", function(){
+      var g = NOTE_SCALE_GROUPS[+b.getAttribute("data-s")], oi = +b.getAttribute("data-o");
+      var cur = (noteLineValue(ta.value, g.label) || "").trim();
+      var next = (oi < 0 || cur === g.options[oi]) ? "" : g.options[oi];
+      ta.value = setNoteLine(ta.value, g.label, next);
+      renderNoteChips();
+    });
+  });
 }
 /* 顔写真：この端末の中（localStorage）にだけ保存する。CSVには入れない（書き出し・取り込みの対象外）。 */
 var photoMenuOpen = false;
@@ -1133,6 +1265,7 @@ function openProfileEdit(){
   $("regBirth").value = c.birth || ""; $("regAddr").value = c.address || "";
   $("regTel").value = c.phone || ""; $("regMail").value = c.email || "";
   $("regNotes").value = c.notes ? c.notes : NOTE_TEMPLATE;
+  renderNoteChips();
   showView("view-register");
 }
 function chipHTML(text){
@@ -2206,8 +2339,10 @@ function init(){
     $("btnRegSave").textContent = "登録する";
     ["regName","regFuri","regBirth","regAddr","regTel","regMail"].forEach(function(id){ $(id).value = ""; });
     $("regNotes").value = NOTE_TEMPLATE;
+    renderNoteChips();
     showView("view-register");
   });
+  $("regNotes").addEventListener("input", renderNoteChips);
   $("btnBackReg").addEventListener("click", function(){
     state.editCustId = null;
     if (state.regReturn === "customer"){ renderCustomer(); showView("view-customer"); }

@@ -209,6 +209,7 @@
   .notes-lines{display:flex; flex-direction:column; gap:8px;}
   .notes-lines .nl{line-height:1.55;}
   .notes-lines .nlab{font-weight:700; color:var(--rose-deep);}
+  .fhint{font-size:12.5px; color:var(--muted,#8a8296); margin-top:6px; line-height:1.5;}
   /* stats */
   .bar-row{display:grid; grid-template-columns:minmax(110px,42%) 1fr 44px; gap:10px; align-items:center; margin:0 0 9px;}
   .bar-row .bn{font-size:14px; word-break:break-all; display:flex; align-items:center; gap:7px;}
@@ -429,6 +430,7 @@
       <input type="email" id="regMail">
       <label class="fl" for="regNotes">特記事項</label>
       <textarea id="regNotes" placeholder="アレルギーなど"></textarea>
+      <div class="fhint">項目名：の後ろに書くと、カルテのように項目ごとに表示されます。不要な項目は、空のままで大丈夫です。</div>
     </div>
     <button type="button" class="btn small" id="btnRegSave">登録する</button>
   </section>
@@ -911,6 +913,18 @@ function splitNoteLine(line){
     return { label: line.slice(0, i), body: line.slice(i + 1) };
   return null;
 }
+/* 特記事項の型：紙カルテの項目。新しいお客様の入力欄に最初から入れておき、
+   項目名の後ろに書くだけでカルテ通りの表示になるようにする */
+var NOTE_TEMPLATE = ["職業：", "ご希望メニュー：", "仕上がり希望：", "体質：",
+  "化粧品でかぶれた品目：", "普段メイクの悩み：", "パーソナルカラー診断：",
+  "当店を知った理由：", "肌について気になったこと："].join("\n");
+/* 保存時：中身が空の項目行（「項目名：」だけの行）は落とす */
+function cleanNotes(text){
+  return String(text || "").split(/\r?\n/).filter(function(line){
+    var sp = splitNoteLine(line);
+    return !(sp && !sp.body.trim());
+  }).join("\n").trim();
+}
 /* 顔写真：この端末の中（localStorage）にだけ保存する。CSVには入れない（書き出し・取り込みの対象外）。 */
 var photoMenuOpen = false;
 var photoTargetId = null;
@@ -977,7 +991,7 @@ function renderProfile(c){
     String(c.notes).split(/\r?\n/).forEach(function(line){
       if (!line.trim()) return;
       var sp = splitNoteLine(line);
-      if (sp) tr(sp.label, sp.body); else free.push(line);
+      if (sp){ if (sp.body.trim()) tr(sp.label, sp.body); } else free.push(line);
     });
   }
   var html = '<div class="prof-photo">' + photoBlockHTML(c) + "</div>";
@@ -1118,7 +1132,7 @@ function openProfileEdit(){
   $("regName").value = c.name || ""; $("regFuri").value = c.furigana || "";
   $("regBirth").value = c.birth || ""; $("regAddr").value = c.address || "";
   $("regTel").value = c.phone || ""; $("regMail").value = c.email || "";
-  $("regNotes").value = c.notes || "";
+  $("regNotes").value = c.notes ? c.notes : NOTE_TEMPLATE;
   showView("view-register");
 }
 function chipHTML(text){
@@ -1692,7 +1706,7 @@ function saveRegister(){
     ec.name = name; ec.furigana = $("regFuri").value.trim();
     ec.birth = $("regBirth").value.trim(); ec.address = $("regAddr").value.trim();
     ec.phone = $("regTel").value.trim(); ec.email = $("regMail").value.trim();
-    ec.notes = $("regNotes").value.trim();
+    ec.notes = cleanNotes($("regNotes").value);
     state.editCustId = null;
     saveDB();
     state.custTab = "profile";
@@ -1704,7 +1718,7 @@ function saveRegister(){
     id: "c-" + Date.now(), name: name, furigana: $("regFuri").value.trim(),
     birth: $("regBirth").value.trim(), address: $("regAddr").value.trim(),
     phone: $("regTel").value.trim(), email: $("regMail").value.trim(),
-    notes: $("regNotes").value.trim(), skinTone: null,
+    notes: cleanNotes($("regNotes").value), skinTone: null,
     face: [emptyChart(), emptyChart()], history: []
   };
   customers.push(c); saveDB();
@@ -2190,7 +2204,8 @@ function init(){
     state.editCustId = null; state.regReturn = "main";
     $("regTitle").textContent = "新しいお客様";
     $("btnRegSave").textContent = "登録する";
-    ["regName","regFuri","regBirth","regAddr","regTel","regMail","regNotes"].forEach(function(id){ $(id).value = ""; });
+    ["regName","regFuri","regBirth","regAddr","regTel","regMail"].forEach(function(id){ $(id).value = ""; });
+    $("regNotes").value = NOTE_TEMPLATE;
     showView("view-register");
   });
   $("btnBackReg").addEventListener("click", function(){
